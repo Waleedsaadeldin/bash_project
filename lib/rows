@@ -1,0 +1,526 @@
+#!/bin/bash
+
+[[ -n "${_ROWS_LOADED:-}" ]] && return 0
+readonly _ROWS_LOADED=1
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/utils"
+
+function _row_validate_value() {
+    local value="$1"
+    local data_type="$2"
+    [[ -n "$value" && "$value" != *"|"* ]] || return 1
+
+    case "$data_type" in
+    String)
+        return 0
+        ;;
+
+    Integer)
+        is_integer "$value"
+        ;;
+
+    Float)
+        [[ "$value" =~ ^-?([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]
+        ;;
+
+    Date)
+        [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] &&
+            [[ "$(date -d "$value" +%F 2>/dev/null)" == "$value" ]]
+        ;;
+
+    *)
+        return 1
+        ;;
+    esac
+}
+
+function _row_load_metadata() {
+    local meta_file="$1"
+    local -n columns_ref="$2"
+    local -n types_ref="$3"
+
+    columns_ref=()
+    types_ref=()
+
+    if [[ ! -f "$meta_file" ]]; then
+        echo "Table metadata not found!"
+        return 1
+    fi
+
+    local column data_type key
+
+    while IFS='|' read -r column data_type key; do
+        [[ -z "$column" ]] && continue
+
+        columns_ref+=("$column")
+        types_ref+=("$data_type")
+    done <"$meta_file"
+
+    if ((${#columns_ref[@]} == 0)); then
+        echo "Table has no columns!"
+        return 1
+    fi
+
+    return 0
+}
+
+function delete_row() {
+    local table_dir="$1"
+    local table_name pk_value line
+    local data_file meta_file temp_file
+    local found=0
+
+    while true; do
+        read -r -p "Enter table name: " table_name
+
+        if ! is_valid_name "$table_name"; then
+            echo "Invalid table name!"
+        elif [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table does not exist!"
+        else
+            break
+        fi
+    done
+
+    data_file="$table_dir/$table_name"
+    meta_file="$table_dir/.$table_name.meta"
+
+    read -r -p "Enter the primary key value of the row to delete: " pk_value
+
+    temp_file=$(mktemp) || {
+        echo "Could not create temporary file!"
+        return 1
+    }
+
+    while IFS= read -r line; do
+        local -a values
+        IFS='|' read -r -a values <<<"$line"
+
+        if [[ "${values[0]}" == "$pk_value" ]]; then
+            found=1
+        else
+            printf '%s\n' "$line" >>"$temp_file"
+        fi
+    done <"$data_file"
+
+    if ((found)); then
+        if mv -- "$temp_file" "$data_file"; then
+            echo "Row deleted successfully."
+        else
+            rm -f -- "$temp_file"
+            echo "Could not update table data!"
+            return 1
+        fi
+    else
+        rm -f -- "$temp_file"
+        echo "No row found with that primary key."
+    fi
+}
+
+function insert_row() {
+    local table_dir="$1"
+    local table_name data_file meta_file
+    local value existing_line
+    local i duplicate
+
+    while true; do
+        read -r -p "Enter table name: " table_name
+
+        if ! is_valid_name "$table_name"; then
+            echo "Invalid table name!"
+        elif [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table does not exist!"
+        else
+            break
+        fi
+    done
+
+    data_file="$table_dir/$table_name"
+    meta_file="$table_dir/.$table_name.meta"
+
+    local -a columns=()
+    local -a types=()
+    local -a values=()
+
+    if ! _row_load_metadata "$meta_file" columns types; then
+        return 1
+    fi
+
+    echo "Enter the values for the new row:"
+
+    for ((i = 0; i < ${#columns[@]}; i++)); do
+        while true; do
+            read -r -p "${columns[$i]} (${types[$i]}): " value
+
+            if ! _row_validate_value "$value" "${types[$i]}"; then
+                echo "Invalid value! Expected ${types[$i]}."
+                continue
+            fi
+
+            if ((i == 0)); then
+                duplicate=0
+
+                while IFS= read -r existing_line; do
+                    local -a existing_values
+                    IFS='|' read -r -a existing_values <<<"$existing_line"
+
+                    if [[ "${existing_values[0]}" == "$value" ]]; then
+                        duplicate=1
+                        break
+                    fi
+                done <"$data_file"
+
+                if ((duplicate)); then
+                    echo "This primary key already exists!"
+                    continue
+                fi
+            fi
+
+            values+=("$value")
+            break
+        done
+    done
+
+    local row
+    local IFS='|'
+    row="${values[*]}"
+
+    if printf '%s\n' "$row" >>"$data_file"; then
+        echo "Row inserted successfully."
+    else
+        echo "Could not insert row!"
+        return 1
+    fi
+}
+
+function update_row() {
+    local table_dir="$1"
+    local table_name pk_value column_name new_value
+    local data_file meta_file temp_file
+    local line found=0
+    local column_index=-1
+    local i
+
+    while true; do
+        read -r -p "Enter table name: " table_name
+
+        if ! is_valid_name "$table_name"; then
+            echo "Invalid table name!"
+        elif [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table does not exist!"
+        else
+            break
+        fi
+    done
+
+    data_file="$table_dir/$table_name"
+    meta_file="$table_dir/.$table_name.meta"
+
+    local -a columns=()
+    local -a types=()
+
+    if ! _row_load_metadata "$meta_file" columns types; then
+        return 1
+    fi
+
+    read -r -p "Enter the primary key of the row to update: " pk_value
+
+    # Find the requested row.
+    local target_line=""
+
+    while IFS= read -r line; do
+        local -a values
+        IFS='|' read -r -a values <<<"$line"
+
+        if [[ "${values[0]}" == "$pk_value" ]]; then
+            target_line="$line"
+            found=1
+            break
+        fi
+    done <"$data_file"
+
+    if ((!found)); then
+        echo "No row found with that primary key."
+        return 1
+    fi
+
+    echo "Available columns:"
+
+    for ((i = 0; i < ${#columns[@]}; i++)); do
+        echo "$((i + 1)). ${columns[$i]} (${types[$i]})"
+    done
+
+    while true; do
+        read -r -p "Enter the column name to update: " column_name
+
+        column_index=-1
+
+        for ((i = 0; i < ${#columns[@]}; i++)); do
+            if [[ "${columns[$i]}" == "$column_name" ]]; then
+                column_index=$i
+                break
+            fi
+        done
+
+        if ((column_index == -1)); then
+            echo "Column does not exist!"
+        elif ((column_index == 0)); then
+            echo "Updating the primary key is not allowed!"
+        else
+            break
+        fi
+    done
+
+    while true; do
+        read -r -p "Enter the new value for $column_name: " new_value
+
+        if _row_validate_value "$new_value" "${types[$column_index]}"; then
+            break
+        fi
+
+        echo "Invalid value! Expected ${types[$column_index]}."
+    done
+
+    temp_file=$(mktemp) || {
+        echo "Could not create temporary file!"
+        return 1
+    }
+
+    while IFS= read -r line; do
+        local -a values
+        IFS='|' read -r -a values <<<"$line"
+
+        if [[ "${values[0]}" == "$pk_value" ]]; then
+            values[$column_index]="$new_value"
+
+            local IFS='|'
+            printf '%s\n' "${values[*]}" >>"$temp_file"
+        else
+            printf '%s\n' "$line" >>"$temp_file"
+        fi
+    done <"$data_file"
+
+    if mv -- "$temp_file" "$data_file"; then
+        echo "Row updated successfully."
+    else
+        rm -f -- "$temp_file"
+        echo "Could not update table data!"
+        return 1
+    fi
+}
+
+function print_table_rows() {
+    local meta_path="$1"
+    local data_path="$2"
+
+    awk -F'|' -v meta="$meta_path" '
+        BEGIN {
+            col_count = 0
+            while ((getline line < meta) > 0) {
+                if (line == "") continue
+                split(line, parts, "|")
+                col_count++
+                headers[col_count] = parts[1]
+                widths[col_count] = length(parts[1])
+            }
+            close(meta)
+        }
+        NF == 0 { next }
+        {
+            row_count++
+            for (c = 1; c <= col_count; c++) {
+                val = (c <= NF) ? $c : ""
+                rows[row_count, c] = val
+                if (length(val) > widths[c]) {
+                    widths[c] = length(val)
+                }
+            }
+        }
+        END {
+            if (col_count == 0) exit 0
+
+            # Build separator line: +----+-----+------------+
+            sep = "+"
+            for (c = 1; c <= col_count; c++) {
+                sep = sep repeat_char("-", widths[c] + 2) "+"
+            }
+
+            print sep
+            printf "|"
+            for (c = 1; c <= col_count; c++) {
+                printf " %-*s |", widths[c], headers[c]
+            }
+            printf "\n"
+            print sep
+
+            if (row_count == 0) {
+                print "| (no matching rows) |"
+                print sep
+                exit 0
+            }
+
+            for (r = 1; r <= row_count; r++) {
+                printf "|"
+                for (c = 1; c <= col_count; c++) {
+                    printf " %-*s |", widths[c], rows[r, c]
+                }
+                printf "\n"
+            }
+            print sep
+        }
+
+        function repeat_char(ch, count,    out, i) {
+            out = ""
+            for (i = 1; i <= count; i++) out = out ch
+            return out
+        }
+    ' "$data_path"
+}
+
+function select_from_table() {
+    local table_dir table_name
+    table_dir="$1"
+
+    while true; do
+        read -r -p "Enter table name: " table_name
+        if [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table '$table_name' does not exist!"
+            continue
+        fi
+        break
+    done
+
+    local PS3="Choose an option: "
+    select opt in "Select by value" "Whole Table"; do
+        case "$REPLY" in
+        1)
+            select_by_value "$table_dir/.$table_name.meta" "$table_dir/$table_name"
+            break
+            ;;
+        2)
+            print_table_rows "$table_dir/.$table_name.meta" "$table_dir/$table_name"
+            break
+            ;;
+        *)
+            echo "Invalid option."
+            REPLY=""
+            ;;
+        esac
+    done
+
+}
+
+function _col_index() {
+    local target="$1"
+    local -n names_ref="$2"
+    local idx
+
+    for ((idx = 0; idx < ${#names_ref[@]}; idx++)); do
+        if [[ "${names_ref[idx]}" == "$target" ]]; then
+            printf '%s\n' "$idx"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+function select_by_value() {
+    local meta_path="$1"
+    local data_path="$2"
+    local -a col_names=()
+    local -a col_types=()
+    local name type pk
+
+    if [[ ! -f "$meta_path" ]]; then
+        echo "Error: Metadata file '$meta_path' not found." >&2
+        return 1
+    fi
+
+    if [[ ! -f "$data_path" ]]; then
+        echo "Error: Data file '$data_path' not found." >&2
+        return 1
+    fi
+
+    while IFS='|' read -r name type pk || [[ -n "$name" ]]; do
+        [[ -z "$name" ]] && continue
+        col_names+=("$name")
+        col_types+=("$type")
+    done <"$meta_path"
+
+    if ((${#col_names[@]} == 0)); then
+        echo "Error: No columns found in '$meta_path'." >&2
+        return 1
+    fi
+
+    local -a filter_fields=() # 1-based column indices for awk ($1, $2, ...)
+    local -a filter_vals=()
+    local col_input val_input idx expected_type
+    local i=1
+
+    while true; do
+        read -r -p "Enter column $i name (\d to end): " col_input
+
+        if [[ "$col_input" == '\d' ]]; then
+            break
+        fi
+
+        if ! is_valid_name "$col_input"; then
+            echo "Invalid column name '$col_input'. Try again."
+            continue
+        fi
+
+        if ! idx=$(_col_index "$col_input" col_names); then
+            echo "Column '$col_input' does not exist. Try again."
+            continue
+        fi
+
+        expected_type="${col_types[idx]}"
+
+        while true; do
+            read -r -p "Enter column $i value ($expected_type): " val_input
+            if validate_type "$expected_type" "$val_input"; then
+                break
+            fi
+            echo "Invalid value for type '$expected_type'. Try again."
+        done
+
+        # _col_index returns 0-based index; awk fields are 1-based
+        filter_fields+=("$((idx + 1))")
+        filter_vals+=("$val_input")
+        ((i++))
+    done
+
+    if ((${#filter_fields[@]} == 0)); then
+        cat "$data_path"
+        return 0
+    fi
+
+    local fields_str vals_str
+    IFS=',' read -r fields_str <<<"${filter_fields[*]}"
+    # Join values with a non-printable unit separator so values with commas/pipes stay safe
+    local sep=$'\x1f'
+    local IFS="$sep"
+    vals_str="${filter_vals[*]}"
+
+    awk -F'|' -v fields_csv="$fields_str" -v vals_raw="$vals_str" -v sep="$sep" '
+        BEGIN {
+            n = split(fields_csv, f_idx, ",")
+            split(vals_raw, f_val, sep)
+        }
+        NF == 0 { next }
+        {
+            match_all = 1
+            for (k = 1; k <= n; k++) {
+                if ($f_idx[k] != f_val[k]) {
+                    match_all = 0
+                    break
+                }
+            }
+            if (match_all) {
+                print $0
+            }
+        }
+    ' "$data_path" >"/tmp/__shdb"
+    print_table_rows "$meta_path" "/tmp/__shdb"
+}
