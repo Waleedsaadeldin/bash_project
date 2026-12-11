@@ -1,0 +1,106 @@
+#!/bin/bash
+
+[[ -n "${_TABLE_LOADED:-}" ]] && return 0
+readonly _TABLE_LOADED=1
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/utils"
+
+function create_table() {
+    local table_dir
+    table_dir="$1"
+
+    local tname num_cols col_names cols_data_types
+
+    while true; do
+        read -r -p "Enter table name: " tname
+
+        if ! is_valid_name "$tname"; then
+            echo "Invalid table name!"
+        elif [[ -f "$table_dir/$tname" ]]; then
+            echo "Table already exists!"
+        else
+            break
+        fi
+    done
+
+    while true; do
+        read -r -p "Enter number of columns: " num_cols
+
+        if is_integer "$num_cols" && ((num_cols > 0)); then
+            break
+        fi
+
+        echo "Enter a valid positive integer!"
+    done
+
+    local i
+    for ((i = 0; i < num_cols; i++)); do
+        while true; do
+
+            if [[ $i == 0 ]]; then
+                read -r -p "Enter the name of column num $((i + 1)) (primary key): " col_names[$i]
+            else
+                read -r -p "Enter the name of column num $((i + 1)): " col_names[$i]
+            fi
+
+            if ! is_valid_name "${col_names[$i]}"; then
+                echo "Enter a valid name!"
+            elif [[ " ${col_names[*]:0:i} " == *" ${col_names[$i]} "* ]]; then
+                echo "Column name already exists!"
+            else
+                break
+            fi
+        done
+
+        local PS3="Select the data type of column num $((i + 1)): "
+        select opt in "${g_supported_data_types[@]}"; do
+            if [[ -n "$opt" ]]; then
+                cols_data_types[$i]="$opt"
+                break
+            else
+                echo "Invalid choice."
+            fi
+        done
+    done
+
+    touch "$table_dir/$tname"
+    touch "$table_dir/.$tname.meta"
+    for ((i = 0; i < num_cols; i++)); do
+        if [[ $i == 0 ]]; then
+            echo "${col_names[$i]}|${cols_data_types[$i]}|Pk" >>"$table_dir/.$tname.meta"
+        else
+            echo "${col_names[$i]}|${cols_data_types[$i]}|None" >>"$table_dir/.$tname.meta"
+        fi
+    done
+}
+
+function list_tables() {
+    local table_dir
+    table_dir="$1"
+
+    ls "$table_dir"
+}
+
+function drop_table() {
+    local table_dir table_name
+    table_dir="$1"
+
+    while true; do
+        read -r -p "Enter table name: " table_name
+
+        if ! is_valid_name "$table_name"; then
+            echo "Invalid table name!"
+            continue
+        fi
+
+        if [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table '$table_name' does not exist!"
+            continue
+        fi
+
+        break
+    done
+
+    rm "$table_dir/$table_name"
+    rm "$table_dir/.$table_name.meta"
+}

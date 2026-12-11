@@ -1,0 +1,178 @@
+#!/bin/bash
+
+source ./lib/utils
+source ./lib/table
+source ./lib/rows
+
+name="shdb_databases"
+db_path="${PWD}/${name}"
+db_dir="$name"
+connected_db=""
+
+function main() {
+    echo "Welcome to Shell Database (shdb)."
+
+    local opts=("Create a Database" "List Databases" "Connect to a Database" "Drop a Database" "Quit")
+    local PS3="Choose an option (h for help): "
+
+    select opt in "${opts[@]}"; do
+        case "$REPLY" in
+        1)
+            create_db
+            ;;
+        2)
+            list_dbs
+            ;;
+        3)
+            connect_db
+            table_loop
+            ;;
+        4)
+            drop_db
+            ;;
+        5)
+            echo "Bye!"
+            break
+            ;;
+        "h")
+            REPLY=""
+            ;;
+        *)
+            echo "Invalid choice."
+            REPLY=""
+            ;;
+        esac
+    done
+}
+
+function create_db() {
+    local db_name
+
+    while true; do
+        read -r -p "Enter the name of the database: " db_name
+
+        if ! is_valid_name "$db_name"; then
+            echo "Invalid database name!"
+            continue
+        fi
+
+        if [[ ! -d "$db_dir/$db_name" ]]; then
+            mkdir -p "$db_dir/$db_name"
+            echo "Database '$db_name' created successfully."
+            break
+        else
+            echo "Database '$db_name' already exists."
+        fi
+    done
+}
+
+function list_dbs() {
+    if [[ -d "$db_dir" ]]; then
+        echo "Databases:"
+        ls "$db_dir"
+    else
+        echo "No databases found."
+    fi
+}
+
+function connect_db() {
+    local db_name target_dir
+
+    while true; do
+        read -r -p "Enter the name of the database to connect: " db_name
+
+        if ! is_valid_name "$db_name"; then
+            echo "Invalid database name!"
+            continue
+        fi
+
+        target_dir="$db_dir/$db_name"
+        if [[ -d "$target_dir" ]]; then
+            connected_db="$db_name"
+            echo "Connected to database '$connected_db'."
+            break
+        fi
+
+        echo "Database '$db_name' does not exist."
+    done
+}
+
+function drop_db() {
+    local db_name
+
+    while true; do
+        read -r -p "Enter the name of the database to drop: " db_name
+
+        if ! is_valid_name "$db_name"; then
+            echo "Invalid database name!"
+            continue
+        fi
+
+        if [[ -d "$db_dir/$db_name" ]]; then
+            rm -r "$db_dir/$db_name"
+            echo "Database '$db_name' dropped successfully."
+            break
+        else
+            echo "Database '$db_name' does not exist."
+        fi
+    done
+}
+
+: '
+Hints:
+- The Database will store as Directory on Current Script File
+- The Select of Rows displayed in screen/terminal in an Accepted/Good
+Format
+- Ask about columns datatypes in create table and check on them in both
+insert and update
+-Ask about primary key in create table and check for it in the insert
+into table
+'
+
+function table_loop() {
+    local db_opts=("Create Table" "List Tables" "Drop Table" "Insert into Table"
+        "Select From Table" "Delete From Table" "Update Table" "Disconnect")
+    local PS3="Choose an option (h for help): "
+    select opt in "${db_opts[@]}"; do
+        case "$REPLY" in
+        1)
+            create_table "$db_path/$connected_db"
+            ;;
+        2)
+            list_tables "$db_path/$connected_db"
+            ;;
+        3)
+            drop_table "$db_path/$connected_db"
+            ;;
+        4)
+            insert_row "$db_path/$connected_db"
+            ;;
+
+        5)
+            select_from_table "$db_path/$connected_db"
+            ;;
+
+        6)
+            delete_row "$db_path/$connected_db"
+            ;;
+
+        7)
+            update_row "$db_path/$connected_db"
+            ;;
+        8)
+            echo "Disconnected."
+            connected_db=""
+            break
+            ;;
+        "h")
+            REPLY=""
+            ;;
+        *)
+            echo "Invalid choice."
+            REPLY=""
+            ;;
+        esac
+    done
+}
+
+main "$@"
